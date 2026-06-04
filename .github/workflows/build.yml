@@ -1,83 +1,69 @@
-name: pages build and deployment with artifacts-next
+name: Bitcoin order App
 on:
   push:
     branches:
-      - githubcicd  # 仅在推送githubcicd分支时触发
-  workflow_dispatch:  # 允许手动触发
-
-# 部署权限配置（关键）
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
-# 避免并行部署冲突
-concurrency:
-  group: "pages"
-  cancel-in-progress: false
-
+      - githubcicd
 jobs:
-  # 1. 构建任务（生成静态文件）
-  build:
+  ci:
     runs-on: ubuntu-latest
+
     strategy:
       matrix:
-        node-version: [16.x]  # 保持与你原配置一致的Node版本
+        node-version: [16.x]
+
     steps:
-      - uses: actions/checkout@v4  # 升级到最新版
+      - uses: actions/checkout@v2
       - uses: browser-actions/setup-chrome@latest
-      
       - name: Use Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v4  # 升级到最新版
+        uses: actions/setup-node@v1
         with:
           node-version: ${{ matrix.node-version }}
-          cache: 'npm'  # 自动缓存npm依赖，加速构建
-      
-      - name: Install Dependencies
-        run: npm ci --force
-      
-      - name: Build
-        run: npm run build --force
-      
-      - name: Lint
-        run: npm run lint
-      
-      - name: Update types to latest
-        run: npm install --save-dev @types/node@latest --force
-      
-      # 新增：配置GitHub Pages
-      - name: Setup Pages
-        uses: actions/configure-pages@v4
-      
-      # 新增：上传构建产物为Artifact（供部署用）
-      - name: Upload build artifact
-        uses: actions/upload-pages-artifact@v3
+
+      - name: Cache node modules
+        id: cache-nodemodules
+        uses: actions/cache@v3
+        env:
+          cache-name: cache-node-modules
         with:
-          path: './build'  # React默认构建输出目录
-  
-  # 2. 构建状态报告（可选，用于通知）
-  report-build-status:
-    needs: build  # 依赖build任务成功
-    runs-on: ubuntu-latest
-    if: always()  # 无论build成功/失败都执行
-    steps:
-      - name: Report build status
+          # caching node_modules
+          path: node_modules
+          key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ hashFiles('**/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-build-${{ env.cache-name }}-
+            ${{ runner.os }}-build-
+            ${{ runner.os }}-
+      - name: Install Dependencies
+        if: steps.cache-nodemodules.outputs.cache-hit != 'true'
         run: |
-          if [ "${{ needs.build.result }}" = "success" ]; then
-            echo "✅ Build completed successfully"
-          else
-            echo "❌ Build failed"
-            exit 1
-          fi
-  
-  # 3. 部署到GitHub Pages（核心）
-  deploy:
-    needs: report-build-status  # 依赖状态报告
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}  # 自动生成访问链接
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4  # 官方部署Action
+          npm ci --force
+      - name: Build
+        run: |
+          npm run build --force
+      - name: Lint
+        run: |
+          npm run lint
+      - name: Update types to latest
+        run: |
+          npm install --save-dev @types/node@latest --force
+      #- name: Test
+      #  run: |
+      #    npm run test --watch=false --browsers=ChromeHeadless
+      - name: Conventional Changelog Action
+        id: changelog
+        uses: TriPSs/conventional-changelog-action@v3
+        with:
+          github-token: ${{ secrets.WORKSHOP6_GITHUB_TOKEN }}
+          output-file: "false"
+
+      - name: Create Release
+        uses: actions/create-release@v1
+        if: ${{ steps.changelog.outputs.skipped == 'false' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.WORKSHOP6_GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ steps.changelog.outputs.tag }}
+          release_name: ${{ steps.changelog.outputs.tag }}
+          body: ${{ steps.changelog.outputs.clean_changelog }}
+      - name: Deploy
+        run: |
+          npm run deploy
